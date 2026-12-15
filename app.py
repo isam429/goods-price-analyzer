@@ -9,10 +9,6 @@ import urllib.parse
 import urllib.error
 from datetime import datetime, date
 
-
-# ==============================================================================
-# 1. API CLIENT CLASS (Encapsulates network requests & caching)
-# ==============================================================================
 class SteamAPIClient:
     BASE_URL = "https://store.steampowered.com/api"
     HEADERS = {
@@ -76,10 +72,6 @@ class SteamAPIClient:
     def get_specials(self) -> list:
         return self._cached_specials(self.country_code)
 
-
-# ==============================================================================
-# 2. DOMAIN MODEL CLASS (Represents a single Steam game & its data)
-# ==============================================================================
 class SteamGame:
     def __init__(self, appid: int, details: dict):
         self.appid = appid
@@ -137,10 +129,6 @@ class SteamGame:
             return date(int(year_match.group(1)), 6, 15)
         return None
 
-
-# ==============================================================================
-# 3. PREDICTIVE ENGINE CLASS (Encapsulates sale rules & scoring algorithm)
-# ==============================================================================
 class SalePredictor:
     FREQUENT_DISCOUNTERS = {
         "ubisoft", "electronic arts", "capcom", "bandai namco", "sega", "square enix",
@@ -285,9 +273,6 @@ class SalePredictor:
         }
 
 
-# ==============================================================================
-# 4. UI CONTROLLER CLASS (Manages Streamlit layout, pages & charts)
-# ==============================================================================
 class SteamAppUI:
     REGION_MAP = {
         "United States (USD)": ("US", "$"),
@@ -559,9 +544,6 @@ class SteamAppUI:
                 st.plotly_chart(fig_lb, use_container_width=True)
 
 
-# ==============================================================================
-# APPLICATION ENTRY POINT
-# ==============================================================================
 if __name__ == "__main__":
     app = SteamAppUI()
     app.run()
