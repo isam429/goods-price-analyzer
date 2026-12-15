@@ -144,4 +144,171 @@ def render_product_analysis(selected_product, item_df):
         fig_line = go.Figure()
         fig_line.add_trace(go.Scatter(
             x=item_df["date"], y=item_df["list_price"],
-            name="Supposed List Price", line=dict(color="#ef44
+            name="Supposed List Price", line=dict(color="#ef4444", dash="dot", width=2)
+        ))
+        fig_line.add_trace(go.Scatter(
+            x=item_df["date"], y=item_df["price"],
+            name="Actual Selling Price", line=dict(color="#2563eb", width=3),
+            fill="tozeroy", fillcolor="rgba(37, 99, 235, 0.1)"
+        ))
+        fig_line.add_hline(
+            y=stats["median_90d"], line_dash="dash", line_color="#10b981",
+            annotation_text=f"90d Median (${stats['median_90d']:.2f})"
+        )
+        fig_line.update_layout(
+            title="90-Day Price History",
+            yaxis_title="Price ($)",
+            hovermode="x unified",
+            template="plotly_white",
+            height=380
+        )
+        st.plotly_chart(fig_line, use_container_width=True)
+
+    with col_chart2:
+        fig_bar = go.Figure(data=[
+            go.Bar(
+                name="Supposed Discount",
+                x=["Supposed vs. Real"],
+                y=[stats["supposed_discount"]],
+                marker_color="#ef4444",
+                text=[f"{stats['supposed_discount']:.1f}%"],
+                textposition="auto"
+            ),
+            go.Bar(
+                name="Real Discount",
+                x=["Supposed vs. Real"],
+                y=[stats["real_discount"]],
+                marker_color="#10b981",
+                text=[f"{stats['real_discount']:.1f}%"],
+                textposition="auto"
+            )
+        ])
+        fig_bar.update_layout(
+            title="Discount Gap (%)",
+            yaxis_title="Discount %",
+            barmode="group",
+            template="plotly_white",
+            height=380
+        )
+        st.plotly_chart(fig_bar, use_container_width=True)
+
+# --- 3. SIDEBAR CONFIGURATION & DATA ASSEMBLY ---
+st.sidebar.title("🏷️ Amazon Deal Tracker")
+keepa_api_key = st.sidebar.text_input("Keepa API Key", type="password", help="Get your API key from keepa.com/#!api")
+domain_map = {"US (.com)": 1, "UK (.co.uk)": 2, "DE (.de)": 3, "FR (.fr)": 4, "JP (.co.jp)": 5, "CA (.ca)": 6}
+selected_domain = domain_map[st.sidebar.selectbox("Amazon Marketplace", list(domain_map.keys()))]
+
+st.sidebar.divider()
+page = st.sidebar.radio("Go to Page", ["🔍 Item Search & Analyzer", "🏆 Best & Worst Amazon Deals"])
+
+st.sidebar.divider()
+uploaded_file = st.sidebar.file_uploader("Optional: Upload Custom Price CSV", type=["csv"])
+
+if "live_items" not in st.session_state:
+    st.session_state["live_items"] = {}
+
+frames = []
+if st.session_state["live_items"]:
+    frames.append(pd.concat(st.session_state["live_items"].values(), ignore_index=True))
+
+if uploaded_file:
+    csv_df = pd.read_csv(uploaded_file)
+    csv_df["date"] = pd.to_datetime(csv_df["date"])
+    if "category" not in csv_df.columns:
+        csv_df["category"] = "Uploaded"
+    frames.append(csv_df)
+
+df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(
+    columns=["date", "product", "category", "price", "list_price"]
+)
+
+# ==============================================================================
+# PAGE 1: ITEM SEARCH & REAL VS. SUPPOSED DISCOUNT ANALYZER
+# ==============================================================================
+if page == "🔍 Item Search & Analyzer":
+    st.title("🔍 Amazon Item Search & Discount Analyzer")
+    st.write("Fetch live 90-day Amazon price histories using Keepa to compare advertised discounts against real prices.")
+
+    url_or_asin = st.text_input(
+        "Paste Amazon Product URL or 10-character ASIN",
+        placeholder="e.g., https://www.amazon.com/dp/B09XS7JWHH or B09XS7JWHH"
+    )
+    if st.button("Fetch 90-Day Keepa History", type="primary"):
+        if not keepa_api_key:
+            st.error("Please enter your Keepa API Key in the left sidebar first.")
+        else:
+            asin_match = re.search(r"(?:/dp/|/gp/product/|^)([A-Z0-9]{10})(?:[/?]|$)", url_or_asin.strip())
+            if not asin_match:
+                st.error("Could not find a valid 10-character ASIN. Check the URL or ASIN format.")
+            else:
+                asin = asin_match.group(1)
+                try:
+                    with st.spinner(f"Fetching live Keepa data for {asin}..."):
+                        item_df, tokens_left = fetch_keepa_product(keepa_api_key, asin, selected_domain)
+                        st.session_state["live_items"][asin] = item_df
+                        st.success(f"Loaded live Keepa data! (Remaining API tokens: {tokens_left})")
+                        st.rerun()
+                except Exception as e:
+                    st.error(f"Keepa API Error: {e}")
+
+    st.divider()
+
+    if df.empty:
+        st.info("No products loaded yet. Enter your Keepa API key in the sidebar and look up an Amazon URL or ASIN above.")
+    else:
+        products = df["product"].unique()
+        selected_product = st.selectbox("Select a loaded product to inspect", products)
+        item_df = df[df["product"] == selected_product]
+        render_product_analysis(selected_product, item_df)
+
+# ==============================================================================
+# PAGE 2: BEST & WORST DEALS ON AMAZON LEADERBOARD
+# ==============================================================================
+elif page == "🏆 Best & Worst Amazon Deals":
+    st.title("🏆 Best & Worst Deals on Amazon")
+    st.write("Ranked across all Keepa-fetched (and uploaded) products by comparing **Real Discount** against **Supposed Discount**.")
+
+    if df.empty:
+        st.info("No products loaded yet. Fetch one or more items on the **Item Search & Analyzer** page to populate this leaderboard.")
+    else:
+        summary_rows = []
+        for prod_name, group in df.groupby("product"):
+            s = calculate_item_stats(group)
+            summary_rows.append({
+                "Product": prod_name,
+                "Category": group["category"].iloc[0],
+                "Current Price": s["current_price"],
+                "90d Median": s["median_90d"],
+                "Supposed Discount (%)": round(s["supposed_discount"], 1),
+                "Real Discount (%)": round(s["real_discount"], 1),
+                "Markup Gap (%)": round(s["markup_inflation"], 1),
+                "Verdict": s["verdict"]
+            })
+
+        summary_df = pd.DataFrame(summary_rows)
+        best_deals = summary_df.sort_values("Real Discount (%)", ascending=False).head(5)
+        worst_deals = summary_df.sort_values("Markup Gap (%)", ascending=False).head(5)
+
+        col_best, col_worst = st.columns(2)
+        with col_best:
+            st.subheader("✅ Best Genuine Deals")
+            st.dataframe(best_deals[["Product", "Current Price", "90d Median", "Real Discount (%)"]], use_container_width=True, hide_index=True)
+
+        with col_worst:
+            st.subheader("🚨 Worst Fake Markups")
+            st.dataframe(worst_deals[["Product", "Current Price", "Supposed Discount (%)", "Real Discount (%)"]], use_container_width=True, hide_index=True)
+
+        st.divider()
+        melted = summary_df.melt(
+            id_vars=["Product"],
+            value_vars=["Supposed Discount (%)", "Real Discount (%)"],
+            var_name="Discount Type",
+            value_name="Percentage"
+        )
+        fig_compare = px.bar(
+            melted, x="Product", y="Percentage", color="Discount Type", barmode="group",
+            color_discrete_map={"Supposed Discount (%)": "#ef4444", "Real Discount (%)": "#10b981"},
+            height=450
+        )
+        fig_compare.update_layout(xaxis_tickangle=-25, template="plotly_white")
+        st.plotly_chart(fig_compare, use_container_width=True)
