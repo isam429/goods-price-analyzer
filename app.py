@@ -16,7 +16,6 @@ HEADERS = {
     "Accept": "application/json",
 }
 
-# Known publisher discount tendencies on Steam
 FREQUENT_DISCOUNTERS = {
     "ubisoft", "electronic arts", "capcom", "bandai namco", "sega", "square enix",
     "warner bros", "2k", "bethesda", "cd projekt", "devolver digital", "focus entertainment",
@@ -28,7 +27,6 @@ RARE_DISCOUNTERS = {
     "wube software", "ludeon studios", "nintendo", "battlestate"
 }
 
-# Upcoming major Steam seasonal sale windows
 STEAM_SEASONAL_SALES = [
     ("Steam Winter Sale", date(2026, 12, 17), date(2027, 1, 4)),
     ("Steam Spring Sale", date(2027, 3, 18), date(2027, 3, 25)),
@@ -71,6 +69,7 @@ def fetch_steam_app_details(appid: int, cc: str = "US"):
 
 @st.cache_data(ttl=900)
 def fetch_steam_specials(cc: str = "US"):
+    """Fetches Steam's live featured specials category."""
     data = steam_get(
         "https://store.steampowered.com/api/featuredcategories/",
         {"cc": cc, "l": "english"},
@@ -117,11 +116,9 @@ def predict_purchase_decision(details: dict):
 
     sale_name, days_to_sale, is_sale_active, sale_days_left = get_next_steam_sale(today)
 
-    # --- Calculate Sale Frequency / Discount Probability Score (0 - 100) ---
     score = 50
     reasons = []
 
-    # Factor 1: Game Age & Steam 30-day Cooldown Rule
     if age_days < 30:
         score -= 35
         reasons.append(("Release Age", f"Released {age_days} days ago (within Steam's 30-day launch discount cooldown).", -35))
@@ -136,7 +133,6 @@ def predict_purchase_decision(details: dict):
         score += 22
         reasons.append(("Release Age", f"Catalog title ({years} years old) — mature games regularly enter deep seasonal sales.", +22))
 
-    # Factor 2: Publisher & Genre Discount Behavior
     pub_text = " ".join(publishers + developers)
     if any(r in pub_text for r in RARE_DISCOUNTERS):
         score -= 40
@@ -151,7 +147,6 @@ def predict_purchase_decision(details: dict):
         score += 5
         reasons.append(("Publisher Cadence", "Standard Steam catalog title — typically participates in major seasonal sales.", +5))
 
-    # Factor 3: Proximity to Next Major Steam Sale
     if is_sale_active:
         score += 15
         reasons.append(("Sale Calendar", f"{sale_name} is LIVE right now ({sale_days_left} days left).", +15))
@@ -167,7 +162,6 @@ def predict_purchase_decision(details: dict):
 
     sale_probability = max(5, min(98, score))
 
-    # Estimate expected typical sale discount based on age & publisher
     if any(r in pub_text for r in RARE_DISCOUNTERS):
         expected_discount = 0
     elif age_days < 60:
@@ -182,7 +176,6 @@ def predict_purchase_decision(details: dict):
     expected_sale_price = round(initial_price * (1 - expected_discount / 100.0), 2)
     potential_savings = round(max(final_price - expected_sale_price, 0.0), 2)
 
-    # --- Final Purchase Recommendation ---
     if current_discount > 0 and current_discount >= expected_discount - 5:
         verdict = "BUY NOW — STRONG DISCOUNT ACTIVE"
         color = "green"
@@ -200,7 +193,6 @@ def predict_purchase_decision(details: dict):
         color = "green"
         summary = f"Currently discounted by {current_discount}% (saving {initial_price - final_price:.2f})."
     else:
-        # Currently at 0% discount (full price)
         if sale_probability >= 65 and expected_discount >= 20:
             verdict = "WAIT — HIGH CHANCE OF UPCOMING SALE"
             color = "red"
@@ -251,12 +243,9 @@ page = st.sidebar.radio(
     [
         "🔮 Buy vs. Wait Sale Predictor",
         "🔍 Steam Game Search & Analyzer",
-        "🏆 Live Steam Specials Leaderboard",
+        "🏆 Top 10 Steam Sales",
     ]
 )
-
-if "searched_games" not in st.session_state:
-    st.session_state["searched_games"] = {}
 
 # ==============================================================================
 # PAGE 1: PREDICTIVE "BUY VS. WAIT" SALE ALGORITHM
@@ -357,7 +346,6 @@ if page == "🔮 Buy vs. Wait Sale Predictor":
                     ])
                     st.dataframe(factor_df, use_container_width=True, hide_index=True)
 
-                    # Price comparison bar
                     fig_bar = go.Figure(data=[
                         go.Bar(name="Current Price", x=["Price"], y=[pred["final_price"]], marker_color="#2563eb", text=[f"{currency_symbol}{pred['final_price']:.2f}"], textposition="auto"),
                         go.Bar(name="Predicted Sale Price", x=["Price"], y=[pred["expected_sale_price"]], marker_color="#10b981", text=[f"{currency_symbol}{pred['expected_sale_price']:.2f}"], textposition="auto"),
@@ -440,15 +428,6 @@ elif page == "🔍 Steam Game Search & Analyzer":
                 discount_pct = int(price_ov.get("discount_percent", 0))
                 savings_amt = max(initial_price - final_price, 0.0)
 
-                st.session_state["searched_games"][selected_appid] = {
-                    "Game": name,
-                    "Source": "Your Search",
-                    "Current Price": final_price,
-                    "Regular Price": initial_price,
-                    "Discount (%)": discount_pct,
-                    "You Save": round(savings_amt, 2),
-                }
-
                 c1, c2, c3, c4 = st.columns(4)
                 c1.metric("Current Steam Price", f"{currency_symbol}{final_price:.2f}")
                 c2.metric("Regular Retail Price", f"{currency_symbol}{initial_price:.2f}")
@@ -466,11 +445,11 @@ elif page == "🔍 Steam Game Search & Analyzer":
             st.error(f"Could not fetch game details from Steam: {e}")
 
 # ==============================================================================
-# PAGE 3: LIVE STEAM SPECIALS LEADERBOARD
+# PAGE 3: TOP 10 STEAM SALES
 # ==============================================================================
-elif page == "🏆 Live Steam Specials Leaderboard":
-    st.title("🏆 Live Steam Front-Page Specials")
-    st.write("Real-time discounted games pulled directly from Steam's featured specials feed, plus any games you searched.")
+elif page == "🏆 Top 10 Steam Sales":
+    st.title("🏆 Top 10 Steam Sales")
+    st.write("Top 10 discounted games pulled directly from Steam's live featured specials feed.")
 
     try:
         specials = fetch_steam_specials(cc=country_code)
@@ -480,10 +459,6 @@ elif page == "🏆 Live Steam Specials Leaderboard":
 
     rows = []
     seen_ids = set()
-
-    for appid, item in st.session_state["searched_games"].items():
-        rows.append(item)
-        seen_ids.add(appid)
 
     for s in specials:
         appid = s.get("id")
@@ -495,7 +470,6 @@ elif page == "🏆 Live Steam Specials Leaderboard":
         disc = int(s.get("discount_percent", 0))
         rows.append({
             "Game": s.get("name", "Unknown"),
-            "Source": "Steam Featured Special",
             "Current Price": final_p,
             "Regular Price": orig_p,
             "Discount (%)": disc,
@@ -505,23 +479,23 @@ elif page == "🏆 Live Steam Specials Leaderboard":
     if not rows:
         st.warning("No specials returned from Steam right now.")
     else:
-        lb_df = pd.DataFrame(rows).sort_values("Discount (%)", ascending=False)
+        top_10_df = pd.DataFrame(rows).sort_values("Discount (%)", ascending=False).head(10)
 
         col_table, col_chart = st.columns([1.3, 1])
         with col_table:
-            st.subheader(f"Live Steam Deals ({len(lb_df)} Games)")
-            st.dataframe(lb_df, use_container_width=True, hide_index=True, height=450)
+            st.subheader("Top 10 Live Steam Deals")
+            st.dataframe(top_10_df, use_container_width=True, hide_index=True, height=400)
 
         with col_chart:
-            st.subheader("Top Discounts (%)")
+            st.subheader("Top 10 Discounts (%)")
             fig_lb = px.bar(
-                lb_df.head(12),
+                top_10_df,
                 x="Game",
                 y="Discount (%)",
                 color="You Save",
                 color_continuous_scale="Tealgrn",
-                hover_data=["Current Price", "Regular Price", "Source"],
-                height=450,
+                hover_data=["Current Price", "Regular Price"],
+                height=400,
             )
             fig_lb.update_layout(xaxis_tickangle=-35, template="plotly_white")
             st.plotly_chart(fig_lb, use_container_width=True)
