@@ -5,126 +5,73 @@ import plotly.express as px
 import json
 import urllib.request
 import urllib.parse
-from datetime import datetime
+import urllib.error
+from datetime import datetime, timezone
 
 st.set_page_config(page_title="PC Game Deal & Discount Analyzer", page_icon="🎮", layout="wide")
 
 BASE_URL = "https://www.cheapshark.com/api/1.0"
-HEADERS = {"User-Agent": "PCGameDealAnalyzer/1.0 (StreamlitApp)"}
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PCGameDealTracker/1.0",
+    "Accept": "application/json",
+}
 
-# --- 1. CHEAPSHARK API HELPERS (BUILT-IN PYTHON ONLY, NO API KEY NEEDED) ---
+DEFAULT_STORES = {
+    "1": "Steam",
+    "2": "GamersGate",
+    "3": "GreenManGaming",
+    "7": "GOG",
+    "8": "Origin / EA",
+    "11": "Humble Store",
+    "13": "Uplay / Ubisoft",
+    "15": "Fanatical",
+    "21": "WinGameStore",
+    "23": "GameBillet",
+    "24": "Voidu",
+    "25": "Epic Games Store",
+    "27": "Gamesplanet",
+    "30": "IndieGala",
+    "31": "Blizzard Shop",
+    "33": "DLGamer",
+    "35": "DreamGame",
+}
+
+# --- 1. CHEAPSHARK API HELPER ---
 def cheapshark_get(endpoint: str, params: dict = None):
     url = f"{BASE_URL}/{endpoint}"
     if params:
         url = f"{url}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers=HEADERS)
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read().decode("utf-8")[:200]
+        except Exception:
+            pass
+        raise RuntimeError(f"HTTP {e.code} ({e.reason}) on {endpoint}. {body}")
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"Network error: {e.reason}")
 
-@st.cache_data(ttl=3600)
-def fetch_stores():
-    """Maps CheapShark storeID -> Store Name (e.g., '1' -> 'Steam')."""
-    stores = cheapshark_get("stores")
-    return {s["storeID"]: s["storeName"] for s in stores if s.get("isActive", 1)}
+@st.cache_data(ttl=1800)
+def search_deals_by_title(title_query: str):
+    """Uses /deals?title=... which is faster and avoids double API calls."""
+    return cheapshark_get("deals", {"title": title_query.strip(), "pageSize": 40})
 
-@st.cache_data(ttl=600)
-def search_games(title_query: str):
-    """Searches CheapShark for matching games by title."""
-    return cheapshark_get("games", {"title": title_query.strip(), "limit": 20})
-
-@st.cache_data(ttl=600)
-def fetch_game_details(game_id: str):
-    """Fetches full cross-store prices and historical low for a CheapShark gameID."""
+@st.cache_data(ttl=1800)
+def fetch_game_history(game_id: str):
+    """Fetches historical lowest price for the selected game."""
     return cheapshark_get("games", {"id": str(game_id)})
 
-@st.cache_data(ttl=600)
-def fetch_top_deals(sort_by: str = "DealRating", page_size: int = 30):
-    """Fetches live top PC game deals from CheapShark across all stores."""
-    params = {
-        "sortBy": sort_by,
-        "pageSize": page_size,
-        "onSale": 1,
-    }
-    return cheapshark_get("deals", params)
+@st.cache_data(ttl=1800)
+def fetch_top_deals(sort_by: str = "DealRating", page_size: int = 25):
+    return cheapshark_get("deals", {"sortBy": sort_by, "pageSize": page_size, "onSale": 1})
 
-# --- 2. METRIC & VERDICT CALCULATOR ---
-def analyze_game_deals(game_data: dict, store_map: dict):
-    info = game_data.get("info", {})
-    cheapest_ever = game_data.get("cheapestPriceEver", {})
-    deals = game_data.get("deals", [])
-
-    title = info.get("title", "Unknown Game")
-    thumb = info.get("thumb", "")
-    hist_low = float(cheapest_ever.get("price", 0) or 0)
-    hist_date_ts = cheapest_ever.get("date", 0)
-    hist_date = datetime.utcfromtimestamp(hist_date_ts).strftime("%Y-%m-%d") if hist_date_ts else "Unknown"
-
-    rows = []
-    for d in deals:
-        sale_p = float(d.get("price", 0))
-        retail_p = float(d.get("retailPrice", 0))
-        savings = float(d.get("savings", 0))
-        store_name = store_map.get(d.get("storeID"), f"Store #{d.get('storeID')}")
-        rows.append({
-            "Store": store_name,
-            "Current Price ($)": sale_p,
-            "Regular Retail ($)": retail_p,
-            "Advertised Discount (%)": round(savings, 1),
-            "Deal ID": d.get("dealID", "")
-        })
-
-    deals_df = pd.DataFrame(rows).sort_values("Current Price ($)")
-    best_row = deals_df.iloc[0]
-
-    best_price = float(best_row["Current Price ($)"])
-    retail_price = float(best_row["Regular Retail ($)"])
-    advertised_disc = float(best_row["Advertised Discount (%)"])
-
-    # How close is the current best price to the all-time historical low?
-    above_low_pct = ((best_price - hist_low) / hist_low * 100) if hist_low > 0 else 0.0
-
-    # Verdict logic comparing advertised % off vs. historical low reality
-    if hist_low > 0 and best_price <= hist_low * 1.02:
-        verdict = "ALL-TIME LOW (GENUINE DEAL)"
-        color = "green"
-    elif advertised_disc >= 50 and above_low_pct <= 20:
-        verdict = "STRONG DEAL (NEAR HISTORIC LOW)"
-        color = "green"
-    elif advertised_disc >= 20 and above_low_pct > 40:
-        verdict = "FREQUENT SALE / WAIT FOR LOWER"
-        color = "orange"
-    elif advertised_disc == 0:
-        verdict = "FULL RETAIL PRICE"
-        color = "red"
-    else:
-        verdict = "MODERATE DISCOUNT"
-        color = "orange"
-
-    return {
-        "title": title,
-        "thumb": thumb,
-        "best_store": best_row["Store"],
-        "best_price": best_price,
-        "retail_price": retail_price,
-        "advertised_disc": advertised_disc,
-        "hist_low": hist_low,
-        "hist_date": hist_date,
-        "above_low_pct": above_low_pct,
-        "verdict": verdict,
-        "color": color,
-        "deals_df": deals_df,
-    }
-
-# --- 3. SIDEBAR NAVIGATION ---
+# --- 2. SIDEBAR NAVIGATION ---
 st.sidebar.title("🎮 PC Game Deal Tracker")
-st.sidebar.caption("Powered by CheapShark Public API (100% Free, No Key Needed)")
-
-try:
-    store_map = fetch_stores()
-except Exception as e:
-    st.error(f"Could not connect to CheapShark API: {e}")
-    st.stop()
-
+st.sidebar.caption("Powered by CheapShark Public API (Free, No Key Needed)")
 page = st.sidebar.radio("Go to Page", ["🔍 Game Search & Deal Analyzer", "🏆 Live Top PC Deals Leaderboard"])
 
 # ==============================================================================
@@ -132,105 +79,137 @@ page = st.sidebar.radio("Go to Page", ["🔍 Game Search & Deal Analyzer", "🏆
 # ==============================================================================
 if page == "🔍 Game Search & Deal Analyzer":
     st.title("🔍 Steam & PC Game Discount Analyzer")
-    st.write("Search any PC game to compare its **advertised store discount** against its **all-time historical low** and competing stores.")
+    st.write("Search any PC game to compare its **advertised discount** against **all PC stores** and its **historical low**.")
 
-    search_query = st.text_input(
-        "Search game title",
-        value="Cyberpunk 2077",
-        placeholder="Try: Elden Ring, Hades, Witcher 3, Portal 2, Red Dead..."
-    )
+    with st.form("game_search_form"):
+        search_query = st.text_input(
+            "Enter game title",
+            placeholder="e.g., Portal, Hades, Witcher, Elden Ring, Terraria..."
+        )
+        submitted = st.form_submit_button("Search Game", type="primary")
 
-    if search_query.strip():
+    if submitted and search_query.strip():
         try:
-            matches = search_games(search_query)
+            st.session_state["deal_results"] = search_deals_by_title(search_query)
+            st.session_state["last_query"] = search_query.strip()
         except Exception as e:
             st.error(f"Search error: {e}")
-            matches = []
+            st.session_state["deal_results"] = []
 
-        if not matches:
-            st.warning("No matching games found on CheapShark. Try a shorter title.")
+    results = st.session_state.get("deal_results", [])
+
+    if "last_query" in st.session_state and not results:
+        st.warning(f"No deals found for '{st.session_state['last_query']}'. Try a shorter word like 'Portal' or 'Hades'.")
+    elif results:
+        # Group deals by gameID so you pick a clean game title
+        games_by_id = {}
+        for d in results:
+            gid = d.get("gameID")
+            if gid not in games_by_id:
+                games_by_id[gid] = {
+                    "title": d.get("title", "Unknown"),
+                    "thumb": d.get("thumb", ""),
+                    "deals": []
+                }
+            games_by_id[gid]["deals"].append(d)
+
+        game_options = {
+            f"{info['title']} ({len(info['deals'])} store listing{'s' if len(info['deals']) > 1 else ''})": gid
+            for gid, info in games_by_id.items()
+        }
+        selected_label = st.selectbox("Select matching game", list(game_options.keys()))
+        selected_gid = game_options[selected_label]
+        selected_game = games_by_id[selected_gid]
+
+        # Build store comparison table directly from search results
+        rows = []
+        for d in selected_game["deals"]:
+            sale_p = float(d.get("salePrice", 0))
+            norm_p = float(d.get("normalPrice", 0))
+            savings = float(d.get("savings", 0))
+            store_id = str(d.get("storeID", ""))
+            rows.append({
+                "Store": DEFAULT_STORES.get(store_id, f"Store #{store_id}"),
+                "Current Price ($)": sale_p,
+                "Regular Retail ($)": norm_p,
+                "Advertised Discount (%)": round(savings, 1),
+                "Deal Rating": float(d.get("dealRating", 0)),
+            })
+
+        deals_df = pd.DataFrame(rows).sort_values("Current Price ($)")
+        best_row = deals_df.iloc[0]
+        best_price = float(best_row["Current Price ($)"])
+        retail_price = float(best_row["Regular Retail ($)"])
+        advertised_disc = float(best_row["Advertised Discount (%)"])
+
+        # Try to fetch all-time historical low (gracefully skipped if rate-limited)
+        hist_low = None
+        hist_date = "Unknown"
+        try:
+            hist_data = fetch_game_history(selected_gid)
+            cheapest_ever = hist_data.get("cheapestPriceEver", {})
+            if cheapest_ever.get("price"):
+                hist_low = float(cheapest_ever["price"])
+                ts = cheapest_ever.get("date", 0)
+                if ts:
+                    hist_date = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+        except Exception:
+            pass
+
+        st.divider()
+        head_col1, head_col2 = st.columns([1, 4])
+        with head_col1:
+            if selected_game["thumb"]:
+                st.image(selected_game["thumb"], use_container_width=True)
+        with head_col2:
+            st.subheader(selected_game["title"])
+            if hist_low and hist_low > 0:
+                above_low = ((best_price - hist_low) / hist_low) * 100
+                if best_price <= hist_low * 1.02:
+                    st.markdown("### Verdict: :green[**ALL-TIME LOW (GENUINE DEAL)**]")
+                elif advertised_disc >= 50 and above_low <= 20:
+                    st.markdown("### Verdict: :green[**STRONG DEAL (NEAR HISTORIC LOW)**]")
+                elif advertised_disc >= 20 and above_low > 40:
+                    st.markdown("### Verdict: :orange[**FREQUENT SALE / WAIT FOR LOWER**]")
+                else:
+                    st.markdown("### Verdict: :orange[**MODERATE DISCOUNT**]")
+                st.caption(f"Cheapest on **{best_row['Store']}** | Historical Low: **${hist_low:.2f}** on **{hist_date}**")
+            else:
+                st.markdown(f"### Best Discount: :blue[**{advertised_disc:.1f}% OFF**]")
+                st.caption(f"Cheapest right now on **{best_row['Store']}**")
+
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Best Current Price", f"${best_price:.2f}", f"On {best_row['Store']}", delta_color="off")
+        c2.metric("Regular Retail Price", f"${retail_price:.2f}")
+        c3.metric("Advertised Discount", f"{advertised_disc:.1f}%")
+        if hist_low and hist_low > 0:
+            above_low = ((best_price - hist_low) / hist_low) * 100
+            c4.metric("All-Time Historical Low", f"${hist_low:.2f}", f"{above_low:+.1f}% vs. all-time low", delta_color="inverse")
         else:
-            game_choices = {
-                f"{m['external']} (Current Best: ${m['cheapest']})": m["gameID"]
-                for m in matches
-            }
-            selected_label = st.selectbox("Select matching game", list(game_choices.keys()))
-            selected_game_id = game_choices[selected_label]
+            c4.metric("Best Deal Rating", f"{best_row['Deal Rating']:.1f} / 10")
 
-            details = fetch_game_details(selected_game_id)
-            stats = analyze_game_deals(details, store_map)
+        col_chart, col_table = st.columns([1.2, 1.3])
+        with col_chart:
+            bars = [
+                go.Bar(name="Regular Retail", x=["Price Comparison"], y=[retail_price], marker_color="#ef4444", text=[f"${retail_price:.2f}"], textposition="auto"),
+                go.Bar(name="Current Best Deal", x=["Price Comparison"], y=[best_price], marker_color="#2563eb", text=[f"${best_price:.2f}"], textposition="auto"),
+            ]
+            if hist_low and hist_low > 0:
+                bars.append(go.Bar(name="All-Time Historical Low", x=["Price Comparison"], y=[hist_low], marker_color="#10b981", text=[f"${hist_low:.2f}"], textposition="auto"))
+            fig_prices = go.Figure(data=bars)
+            fig_prices.update_layout(title="Price Comparison ($)", yaxis_title="Price ($)", barmode="group", template="plotly_white", height=380)
+            st.plotly_chart(fig_prices, use_container_width=True)
 
-            st.divider()
-            head_col1, head_col2 = st.columns([1, 4])
-            with head_col1:
-                if stats["thumb"]:
-                    st.image(stats["thumb"], use_container_width=True)
-            with head_col2:
-                st.subheader(stats["title"])
-                st.markdown(f"### Verdict: :{stats['color']}[**{stats['verdict']}**]")
-                st.caption(f"Cheapest right now on **{stats['best_store']}** | Historical Low recorded on **{stats['hist_date']}**")
-
-            # Key Discount & Historical Low Metrics
-            c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Best Current Price", f"${stats['best_price']:.2f}", f"On {stats['best_store']}", delta_color="off")
-            c2.metric("Regular Retail Price", f"${stats['retail_price']:.2f}")
-            c3.metric("Advertised Discount", f"{stats['advertised_disc']:.1f}%")
-            c4.metric(
-                "All-Time Historical Low",
-                f"${stats['hist_low']:.2f}",
-                f"{stats['above_low_pct']:+.1f}% vs. all-time low",
-                delta_color="inverse"
-            )
-
-            col_chart, col_table = st.columns([1.2, 1.3])
-
-            with col_chart:
-                fig_prices = go.Figure(data=[
-                    go.Bar(
-                        name="Regular Retail",
-                        x=["Price Comparison"],
-                        y=[stats["retail_price"]],
-                        marker_color="#ef4444",
-                        text=[f"${stats['retail_price']:.2f}"],
-                        textposition="auto"
-                    ),
-                    go.Bar(
-                        name="Current Best Deal",
-                        x=["Price Comparison"],
-                        y=[stats["best_price"]],
-                        marker_color="#2563eb",
-                        text=[f"${stats['best_price']:.2f}"],
-                        textposition="auto"
-                    ),
-                    go.Bar(
-                        name="All-Time Historical Low",
-                        x=["Price Comparison"],
-                        y=[stats["hist_low"]],
-                        marker_color="#10b981",
-                        text=[f"${stats['hist_low']:.2f}"],
-                        textposition="auto"
-                    ),
-                ])
-                fig_prices.update_layout(
-                    title="Retail vs. Current Deal vs. All-Time Low ($)",
-                    yaxis_title="Price ($)",
-                    barmode="group",
-                    template="plotly_white",
-                    height=380
-                )
-                st.plotly_chart(fig_prices, use_container_width=True)
-
-            with col_table:
-                st.subheader("Live Prices Across PC Stores")
-                display_df = stats["deals_df"][["Store", "Current Price ($)", "Regular Retail ($)", "Advertised Discount (%)"]]
-                st.dataframe(display_df, use_container_width=True, hide_index=True)
+        with col_table:
+            st.subheader("Live Prices Across PC Stores")
+            st.dataframe(deals_df, use_container_width=True, hide_index=True)
 
 # ==============================================================================
 # PAGE 2: LIVE TOP DEALS LEADERBOARD
 # ==============================================================================
 elif page == "🏆 Live Top PC Deals Leaderboard":
     st.title("🏆 Live Top PC & Steam Deals")
-    st.write("Live discounted games pulled straight from CheapShark, ranked by Deal Rating, Savings %, or Metacritic score.")
+    st.write("Live discounted games pulled straight from CheapShark.")
 
     col_sort, col_count = st.columns([2, 1])
     sort_options = {
@@ -249,9 +228,7 @@ elif page == "🏆 Live Top PC Deals Leaderboard":
         st.error(f"Error loading deals: {e}")
         raw_deals = []
 
-    if not raw_deals:
-        st.warning("No deals returned.")
-    else:
+    if raw_deals:
         leaderboard_rows = []
         for d in raw_deals:
             sale_p = float(d.get("salePrice", 0))
@@ -259,11 +236,11 @@ elif page == "🏆 Live Top PC Deals Leaderboard":
             savings = float(d.get("savings", 0))
             rating = float(d.get("dealRating", 0))
             meta = d.get("metacriticScore", "0")
-            store_name = store_map.get(d.get("storeID"), "Unknown")
+            store_id = str(d.get("storeID", ""))
 
             leaderboard_rows.append({
                 "Game": d.get("title", "Unknown"),
-                "Store": store_name,
+                "Store": DEFAULT_STORES.get(store_id, f"Store #{store_id}"),
                 "Sale Price ($)": sale_p,
                 "Normal Price ($)": norm_p,
                 "Discount (%)": round(savings, 1),
